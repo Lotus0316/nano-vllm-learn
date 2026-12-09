@@ -42,24 +42,25 @@ class LLMEngine:
 
     def add_request(self, prompt: str | list[int], sampling_params: SamplingParams):
         if isinstance(prompt, str):
-            prompt = self.tokenizer.encode(prompt)
+            prompt = self.tokenizer.encode(prompt) # Sequence实例化的时候需要用Token_id
         seq = Sequence(prompt, sampling_params)
         self.scheduler.add(seq)
 
     def step(self):
-        seqs, is_prefill = self.scheduler.schedule()
+        seqs, is_prefill = self.scheduler.schedule() # 首先收集这一轮需要处理的请求
         num_tokens = sum(seq.num_scheduled_tokens for seq in seqs) if is_prefill else -len(seqs)
         token_ids = self.model_runner.call("run", seqs, is_prefill)
         self.scheduler.postprocess(seqs, token_ids, is_prefill)
-        outputs = [(seq.seq_id, seq.completion_token_ids) for seq in seqs if seq.is_finished]
+        outputs = [(seq.seq_id, seq.completion_token_ids) for seq in seqs if seq.is_finished] # 每一轮step检查该轮处理的seq是否结束，结束则完整输出，未结束则完全不返回
         return outputs, num_tokens
 
     def is_finished(self):
         return self.scheduler.is_finished()
-
+    
+    # 核心函数
     def generate(
         self,
-        prompts: list[str] | list[list[int]],
+        prompts: list[str] | list[list[int]], # 这里即可以输入text，也可以直接传入token序列
         sampling_params: SamplingParams | list[SamplingParams],
         use_tqdm: bool = True,
     ) -> list[str]:
@@ -67,7 +68,7 @@ class LLMEngine:
         if not isinstance(sampling_params, list):
             sampling_params = [sampling_params] * len(prompts)
         for prompt, sp in zip(prompts, sampling_params):
-            self.add_request(prompt, sp)
+            self.add_request(prompt, sp) # 这里是将请求添加到scheduler中，scheduler会根据请求的优先级进行调度
         outputs = {}
         prefill_throughput = decode_throughput = 0.
         while not self.is_finished():
@@ -81,7 +82,7 @@ class LLMEngine:
                 "Prefill": f"{int(prefill_throughput)}tok/s",
                 "Decode": f"{int(decode_throughput)}tok/s",
             })
-            for seq_id, token_ids in output:
+            for seq_id, token_ids in output: # 注意如果这一轮没有请求完成，output就是空的，循环不会被触发，进度条也不会更新
                 outputs[seq_id] = token_ids
                 pbar.update(1)
         pbar.close()

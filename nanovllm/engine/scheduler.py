@@ -1,4 +1,4 @@
-from collections import deque
+from collections import deque # collection是py标准库，提供一个双端队列double-ended queue (deque)
 
 from nanovllm.config import Config
 from nanovllm.engine.sequence import Sequence, SequenceStatus
@@ -13,21 +13,21 @@ class Scheduler:
         self.eos = config.eos
         self.block_size = config.kvcache_block_size
         self.block_manager = BlockManager(config.num_kvcache_blocks, config.kvcache_block_size)
-        self.waiting: deque[Sequence] = deque()
+        self.waiting: deque[Sequence] = deque() # waiting和running都是队列
         self.running: deque[Sequence] = deque()
 
     def is_finished(self):
         return not self.waiting and not self.running
 
     def add(self, seq: Sequence):
-        self.waiting.append(seq)
+        self.waiting.append(seq) # 队列右边加入这个seq
 
     def schedule(self) -> tuple[list[Sequence], bool]:
         scheduled_seqs = []
         num_batched_tokens = 0
 
-        # prefill
-        while self.waiting and len(scheduled_seqs) < self.max_num_seqs:
+        # prefill优先
+        while self.waiting and len(scheduled_seqs) < self.max_num_seqs: # 这里就是--max-num-seqs的约束点
             seq = self.waiting[0]
             remaining = self.max_num_batched_tokens - num_batched_tokens
             if remaining == 0:
@@ -56,7 +56,7 @@ class Scheduler:
 
         # decode
         while self.running and len(scheduled_seqs) < self.max_num_seqs:
-            seq = self.running.popleft()
+            seq = self.running.popleft() # 再max_num_seqs的约束下，取出running队列左侧的全部seq进入这一轮的decode
             while not self.block_manager.can_append(seq):
                 if self.running:
                     self.preempt(self.running.pop())
@@ -64,7 +64,7 @@ class Scheduler:
                     self.preempt(seq)
                     break
             else:
-                seq.num_scheduled_tokens = 1
+                seq.num_scheduled_tokens = 1 # 对这个seq来说，decode就是schedule一个token，符合decode的定义
                 seq.is_prefill = False
                 self.block_manager.may_append(seq)
                 scheduled_seqs.append(seq)

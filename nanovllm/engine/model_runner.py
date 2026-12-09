@@ -84,7 +84,7 @@ class ModelRunner:
 
     def call(self, method_name, *args):
         if self.world_size > 1 and self.rank == 0:
-            self.write_shm(method_name, *args)
+            self.write_shm(method_name, *args) # 分布式（多进程）要先写入shm
         method = getattr(self, method_name, None)
         return method(*args)
 
@@ -170,12 +170,15 @@ class ModelRunner:
         return input_ids, positions
 
     def prepare_decode(self, seqs: list[Sequence]):
+        """
+        注意这里是prepare_decode
+        """
         input_ids = []
         positions = []
         slot_mapping = []
         context_lens = []
         for seq in seqs:
-            input_ids.append(seq.last_token)
+            input_ids.append(seq.last_token) # 因为是decode，所以输入就是最后一个token id
             positions.append(len(seq) - 1)
             context_lens.append(len(seq))
             slot_mapping.append(seq.block_table[-1] * self.block_size + seq.last_block_num_tokens  - 1)
