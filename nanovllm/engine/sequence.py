@@ -59,17 +59,27 @@ class Sequence:
 
     @property
     def num_blocks(self):
-        return (self.num_tokens + self.block_size - 1) // self.block_size # 因为至少会有一个block，所以这里是向上取整的除法
+        """
+        判断当前序列等价于多少个blocks
+        """
+        return (self.num_tokens + self.block_size - 1) // self.block_size
 
     @property
     def last_block_num_tokens(self): # 看看最后一个block里有多少个token
         return self.num_tokens - (self.num_blocks - 1) * self.block_size
 
     def block(self, i):
+        """
+        返回对应block的token_ids
+        """
         assert 0 <= i < self.num_blocks
         return self.token_ids[i*self.block_size: (i+1)*self.block_size]
 
-    def append_token(self, token_id: int): # decode阶段的核心方法
+    def append_token(self, token_id: int):
+        """
+        decode阶段的核心方法，将已生成的token追加到id列表中，并更新尾部状态
+        对于自回归请求来说，最重要的就是维护尾部状态
+        """
         self.token_ids.append(token_id)
         self.last_token = token_id # 需要时刻关注尾部状态
         self.num_tokens += 1

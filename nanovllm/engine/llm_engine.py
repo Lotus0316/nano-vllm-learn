@@ -47,11 +47,12 @@ class LLMEngine:
         self.scheduler.add(seq)
 
     def step(self):
-        seqs, is_prefill = self.scheduler.schedule() # 首先收集这一轮需要处理的请求
+        seqs, is_prefill = self.scheduler.schedule() # 首先收集这一轮需要处理的请求，并确认是否是prefill请求
         num_tokens = sum(seq.num_scheduled_tokens for seq in seqs) if is_prefill else -len(seqs)
-        token_ids = self.model_runner.call("run", seqs, is_prefill)
-        self.scheduler.postprocess(seqs, token_ids, is_prefill)
-        outputs = [(seq.seq_id, seq.completion_token_ids) for seq in seqs if seq.is_finished] # 每一轮step检查该轮处理的seq是否结束，结束则完整输出，未结束则完全不返回
+        token_ids = self.model_runner.call("run", seqs, is_prefill) # call是根据方法名调用ModelRunner的run方法，因此这里直接进入forward推理
+        self.scheduler.postprocess(seqs, token_ids, is_prefill) # 后处理，包括释放Block
+        # step内检查该轮处理的seq是否结束（即可以完整输出了）
+        outputs = [(seq.seq_id, seq.completion_token_ids) for seq in seqs if seq.is_finished]
         return outputs, num_tokens
 
     def is_finished(self):
@@ -71,7 +72,7 @@ class LLMEngine:
             self.add_request(prompt, sp) # 这里是将请求添加到scheduler中，scheduler会根据请求的优先级进行调度
         outputs = {}
         prefill_throughput = decode_throughput = 0.
-        while not self.is_finished():
+        while not self.is_finished(): # 这个其实就是scheduler能否finish，进一步等价为所有seq都finish
             t = perf_counter()
             output, num_tokens = self.step()
             if num_tokens > 0:
@@ -82,7 +83,8 @@ class LLMEngine:
                 "Prefill": f"{int(prefill_throughput)}tok/s",
                 "Decode": f"{int(decode_throughput)}tok/s",
             })
-            for seq_id, token_ids in output: # 注意如果这一轮没有请求完成，output就是空的，循环不会被触发，进度条也不会更新
+            for seq_id, token_ids in output:
+                #如果这个step有请求完成，就加入总的outputs中，然后更新进度条
                 outputs[seq_id] = token_ids
                 pbar.update(1)
         pbar.close()

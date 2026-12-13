@@ -85,8 +85,8 @@ class ModelRunner:
     def call(self, method_name, *args):
         if self.world_size > 1 and self.rank == 0:
             self.write_shm(method_name, *args) # 分布式（多进程）要先写入shm
-        method = getattr(self, method_name, None)
-        return method(*args)
+        method = getattr(self, method_name, None) # 通过方法名取出方法对象
+        return method(*args) # 传参，返回该方法的计算结果
 
     def warmup_model(self):
         torch.cuda.empty_cache()
@@ -197,9 +197,12 @@ class ModelRunner:
 
     @torch.inference_mode()
     def run_model(self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: bool):
+        """
+        这里就是执行前向的核心位置了
+        """
         if is_prefill or self.enforce_eager or input_ids.size(0) > 512:
             return self.model.compute_logits(self.model(input_ids, positions))
-        else:
+        else: # 这个应该是由enforce_eager=false触发进入图模式
             bs = input_ids.size(0)
             context = get_context()
             graph = self.graphs[next(x for x in self.graph_bs if x >= bs)]
