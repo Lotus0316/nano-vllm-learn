@@ -14,7 +14,7 @@ def load_model(model: nn.Module, path: str):
     for file in glob(os.path.join(path, "*.safetensors")):
         with safe_open(file, "pt", "cpu") as f:
             for weight_name in f.keys():
-                for k in packed_modules_mapping:
+                for k in packed_modules_mapping: # 这个分支主要是将safetensor中分开存放的QKV权重cat成一个矩阵减少计算次数
                     if k in weight_name:
                         v, shard_id = packed_modules_mapping[k]
                         param_name = weight_name.replace(k, v)

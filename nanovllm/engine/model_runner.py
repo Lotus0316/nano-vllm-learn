@@ -22,11 +22,11 @@ class ModelRunner:
         self.world_size = config.tensor_parallel_size
         self.rank = rank
         self.event = event
-
+        # torch的分布式模块，指定nccl作为通信后端，Ascend对应的hccl
         dist.init_process_group("nccl", "tcp://localhost:2333", world_size=self.world_size, rank=rank)
         torch.cuda.set_device(rank)
         default_dtype = torch.get_default_dtype()
-        torch.set_default_dtype(hf_config.dtype)
+        torch.set_default_dtype(hf_config.dtype) # 之后新建的张量精度均为fp16
         torch.set_default_device("cuda")
         self.model = Qwen3ForCausalLM(hf_config)
         load_model(self.model, config.model)
@@ -35,7 +35,7 @@ class ModelRunner:
         self.allocate_kv_cache()
         if not self.enforce_eager:
             self.capture_cudagraph()
-        torch.set_default_device("cpu")
+        torch.set_default_device("cpu") # 在GPU上初始化结束后切回cpu
         torch.set_default_dtype(default_dtype)
 
         if self.world_size > 1:
@@ -107,17 +107,17 @@ class ModelRunner:
         used = total - free
         peak = torch.cuda.memory_stats()["allocated_bytes.all.peak"]
         current = torch.cuda.memory_stats()["allocated_bytes.all.current"]
-        num_kv_heads = hf_config.num_key_value_heads // self.world_size
-        head_dim = getattr(hf_config, "head_dim", hf_config.hidden_size // hf_config.num_attention_heads)
+        num_kv_heads = hf_config.num_key_value_heads // self.world_size # 确定每个rank要分配几个kv头
+        head_dim = getattr(hf_config, "head_dim", hf_config.hidden_size // hf_config.num_attention_heads) # 确定单头的维度
         block_bytes = 2 * hf_config.num_hidden_layers * self.block_size * num_kv_heads * head_dim * hf_config.dtype.itemsize
         config.num_kvcache_blocks = int(total * config.gpu_memory_utilization - used - peak + current) // block_bytes
         assert config.num_kvcache_blocks > 0
-        self.kv_cache = torch.empty(2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim)
+        self.kv_cache = torch.empty(2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim) # 按最大block数分配这个shape下的空内存，注意num_kvcache_blocks的位置
         layer_id = 0
-        for module in self.model.modules():
-            if hasattr(module, "k_cache") and hasattr(module, "v_cache"):
+        for module in self.model.modules(): # 这个就是嵌套的取module结构
+            if hasattr(module, "k_cache") and hasattr(module, "v_cache"): # Attention() module才有KV_cache属性
                 module.k_cache = self.kv_cache[0, layer_id]
-                module.v_cache = self.kv_cache[1, layer_id]
+                module.v_cache = self.kv_cache[1, layer_id] # 和num_kvcache_blocks的位置呼应上，正好就是每一层持有最大block数的视图空间
                 layer_id += 1
 
     def prepare_block_tables(self, seqs: list[Sequence]):
@@ -218,11 +218,11 @@ class ModelRunner:
             return self.model.compute_logits(graph_vars["outputs"][:bs])
 
     def run(self, seqs: list[Sequence], is_prefill: bool) -> list[int]:
-        input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs)
+        input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs) # 先构造输入(cu_len)
         temperatures = self.prepare_sample(seqs) if self.rank == 0 else None
         logits = self.run_model(input_ids, positions, is_prefill)
         token_ids = self.sampler(logits, temperatures).tolist() if self.rank == 0 else None
-        reset_context()
+        reset_context() # 运行完之后会重置Context（在prepare时设置的全局参数）
         return token_ids
 
     @torch.inference_mode()
@@ -241,8 +241,8 @@ class ModelRunner:
         self.graphs = {}
         self.graph_pool = None
 
-        for bs in reversed(self.graph_bs):
-            graph = torch.cuda.CUDAGraph()
+        for bs in reversed(self.graph_bs): # 先从最大的开始，最后取其切片
+            graph = torch.cuda.CUDAGraph() # 创建一个空的 CUDA Graph 对象，用于保存捕获的图
             set_context(False, slot_mapping=slot_mapping[:bs], context_lens=context_lens[:bs], block_tables=block_tables[:bs])
             outputs[:bs] = self.model(input_ids[:bs], positions[:bs])    # warmup
             with torch.cuda.graph(graph, self.graph_pool):
@@ -253,11 +253,20 @@ class ModelRunner:
             torch.cuda.synchronize()
             reset_context()
 
+        # 各档位的 Decode 图共享这组缓冲区，保留引用以维持捕图时的显存地址。
+        # run_model 在 replay 前原地更新输入。前 bs 行对应本轮真实请求，其余参与计算的行用于补齐档位。
         self.graph_vars = dict(
+            # input_ids[i] 是请求 i 的最后一个 token ID，embed_tokens 用它查出输入向量。
             input_ids=input_ids,
+            # positions[i] 是该 token 在序列中的位置（从 0 开始，即 len(seq) - 1），RoPE 据此旋转 Q 和 K。
             positions=positions,
+            # slot_mapping[i] 是当前 token 的 KV 写入槽位，等于物理块号 * block_size + 块内偏移。
             slot_mapping=slot_mapping,
+            # context_lens[i] 是请求 i 的有效 KV 长度（含当前 token），补齐行的长度设为 0。
             context_lens=context_lens,
+            # block_tables[i, j] 是请求 i 的第 j 个逻辑块对应的物理块号。
+            # FlashAttention 按表读取 KV，只使用 context_lens[i] 覆盖的块，后面的列可能保留上一轮的值。
             block_tables=block_tables,
+            # outputs[i] 保存模型写回的当前 token 的最终隐藏向量。replay 后只取前 bs 行交给 compute_logits。
             outputs=outputs,
         )

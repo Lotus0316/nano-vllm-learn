@@ -10,6 +10,7 @@ from nanovllm.layers.linear import QKVParallelLinear, MergedColumnParallelLinear
 from nanovllm.layers.rotary_embedding import get_rope
 from nanovllm.layers.embed_head import VocabParallelEmbedding, ParallelLMHead
 
+# 这里主要定义了Qwen3的核心构成：DecodeLayer，其先定义了Qwen3Attention和Qwen3MLP两个子模块，然后在Qwen3DecoderLayer中组合使用它们，最后在Qwen3Model中堆叠多个DecoderLayer形成完整的模型结构。Qwen3ForCausalLM则在Qwen3Model的基础上增加了语言模型头（LMHead），用于生成任务 
 
 class Qwen3Attention(nn.Module):
 
@@ -184,6 +185,9 @@ class Qwen3Model(nn.Module):
 
 
 class Qwen3ForCausalLM(nn.Module):
+    """
+    主干网络+LMHead
+    """
     packed_modules_mapping = {
         "q_proj": ("qkv_proj", "q"),
         "k_proj": ("qkv_proj", "k"),
@@ -197,7 +201,7 @@ class Qwen3ForCausalLM(nn.Module):
         config: Qwen3Config
     ) -> None:
         super().__init__()
-        self.model = Qwen3Model(config)
+        self.model = Qwen3Model(config) # 主干网络
         self.lm_head = ParallelLMHead(config.vocab_size, config.hidden_size)
         if config.tie_word_embeddings:
             self.lm_head.weight.data = self.model.embed_tokens.weight.data

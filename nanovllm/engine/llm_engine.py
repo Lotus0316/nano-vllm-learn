@@ -18,21 +18,21 @@ class LLMEngine:
         config_fields = {field.name for field in fields(Config)}
         config_kwargs = {k: v for k, v in kwargs.items() if k in config_fields}
         config = Config(model, **config_kwargs)
-        Sequence.block_size = config.kvcache_block_size
+        Sequence.block_size = config.kvcache_block_size # 直接赋值类变量，所有Sequence实例都会共享这个block_size
         self.ps = []
         self.events = []
-        ctx = mp.get_context("spawn")
+        ctx = mp.get_context("spawn") # 指定用spawn方式创建进程
         for i in range(1, config.tensor_parallel_size):
-            event = ctx.Event()
-            process = ctx.Process(target=ModelRunner, args=(config, i, event))
-            process.start()
+            event = ctx.Event() # Event 是 Python 多进程中的一种进程间同步机制
+            process = ctx.Process(target=ModelRunner, args=(config, i, event)) # 这里就是spawn的用处了，为每个进程启动一个新的py解释器
+            process.start() # 启动进程
             self.ps.append(process)
             self.events.append(event)
-        self.model_runner = ModelRunner(config, 0, self.events)
+        self.model_runner = ModelRunner(config, 0, self.events) # 初始化主进程的modelrunner
         self.tokenizer = AutoTokenizer.from_pretrained(config.model, use_fast=True)
         config.eos = self.tokenizer.eos_token_id
         self.scheduler = Scheduler(config)
-        atexit.register(self.exit)
+        atexit.register(self.exit) # 注册解释器结束时的回调函数，确保所有进程都能正常退出
 
     def exit(self):
         self.model_runner.call("exit")
